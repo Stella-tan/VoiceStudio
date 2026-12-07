@@ -770,6 +770,20 @@
     "title": "Body_audio_isolation_elevenlabs_v1_audio_isolation_post",
     "type": "object"
    },
+   "Body_audio_separation_elevenlabs_v1_audio_separation_post": {
+    "properties": {
+     "audio": {
+      "contentMediaType": "application/octet-stream",
+      "title": "Audio",
+      "type": "string"
+     }
+    },
+    "required": [
+     "audio"
+    ],
+    "title": "Body_audio_separation_elevenlabs_v1_audio_separation_post",
+    "type": "object"
+   },
    "Body_audiobook_cover_audiobook_cover_post": {
     "properties": {
      "cover": {
@@ -15608,6 +15622,62 @@
      }
     },
     "summary": "Audio Isolation",
+    "tags": [
+     "ElevenLabs-Compatible API",
+     "ElevenLabs-Compatible API"
+    ]
+   }
+  },
+  "/elevenlabs/v1/audio-separation": {
+   "post": {
+    "description": "VoiceStudio extension with no ElevenLabs equivalent: the voice and the\nbackground of a recording from one Demucs run, as ``vocals.<ext>`` and\n``background.<ext>`` in a zip.",
+    "operationId": "audio_separation_elevenlabs_v1_audio_separation_post",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "output_format",
+      "required": false,
+      "schema": {
+       "default": "mp3_44100_128",
+       "title": "Output Format",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "multipart/form-data": {
+       "schema": {
+        "$ref": "#/components/schemas/Body_audio_separation_elevenlabs_v1_audio_separation_post"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/zip": {
+        "schema": {
+         "format": "binary",
+         "type": "string"
+        }
+       }
+      },
+      "description": "A zip holding vocals and background in the requested output_format."
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Audio Separation",
     "tags": [
      "ElevenLabs-Compatible API",
      "ElevenLabs-Compatible API"

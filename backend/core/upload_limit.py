@@ -23,7 +23,7 @@ FORM_OVERHEAD_BYTES = 1024 * 1024
 
 UPLOAD_PATHS = re.compile(
     r"^(?:/v1/audio/(?:transcriptions|translations)"
-    r"|/elevenlabs/v1/(?:speech-to-text|audio-isolation"
+    r"|/elevenlabs/v1/(?:speech-to-text|audio-(?:isolation|separation)|dubbing|voices/add"
     r"|(?:speech-to-speech|voice-changer)/[^/]+(?:/stream)?))/?$"
 )
 

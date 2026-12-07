@@ -256,6 +256,42 @@ def test_audio_isolation_returns_the_vocal_stem(client, monkeypatch):
     assert res.json()["detail"]["status"] == "audio_isolation_unavailable"
 
 
+def test_audio_separation_returns_vocals_and_background_from_one_run(client, monkeypatch):
+    import zipfile
+
+    import soundfile as sf
+
+    vs = importlib.import_module("services.video_voice_swap")
+    runs = []
+
+    async def fake_separate(track, workdir, *, offline=False):
+        runs.append((track, offline))
+        vocals, background = os.path.join(workdir, "vocals.wav"), os.path.join(workdir, "no_vocals.wav")
+        sf.write(vocals, np.full((44100, 2), 0.5, dtype=np.float32), 44100)
+        sf.write(background, np.zeros((22050, 2), dtype=np.float32), 44100)
+        return vocals, background
+
+    monkeypatch.setattr(vs, "separation_available", lambda: True)
+    monkeypatch.setattr(vs, "separate_vocals", fake_separate)
+    monkeypatch.setattr(_el(), "isolation_weights_cached", lambda: False)
+    res = client.post("/elevenlabs/v1/audio-separation", params={"output_format": "pcm_16000"},
+                      files={"audio": ("song.mp3", b"x", "audio/mpeg")})
+    assert res.status_code == 409 and not runs  # never starts a model download
+    assert res.json()["detail"]["status"] == "audio_isolation_model_missing"
+
+    monkeypatch.setattr(_el(), "isolation_weights_cached", lambda: True)
+    res = client.post("/elevenlabs/v1/audio-separation", params={"output_format": "pcm_16000"},
+                      files={"audio": ("song.mp3", b"song-bytes", "audio/mpeg")})
+    assert res.status_code == 200, res.text
+    assert res.headers["content-type"] == "application/zip"
+    with zipfile.ZipFile(io.BytesIO(res.content)) as zf:
+        assert sorted(zf.namelist()) == ["background.pcm", "vocals.pcm"]
+        assert len(zf.read("vocals.pcm")) == 16000 * 2  # 1 s of 16-bit mono
+        assert len(zf.read("background.pcm")) == 8000 * 2  # 0.5 s: the second stem, not the first
+    assert len(runs) == 1 and runs[0][1] is True  # one Demucs run, local caches only
+    assert not os.path.exists(runs[0][0])
+
+
 @pytest.mark.parametrize("rate", [8000, 16000, 22050, 44100, 48000])
 def test_stream_resampler_matches_whole_signal(rate):
     import torchaudio.functional as AF
@@ -564,15 +600,36 @@ def test_an_abandoned_diarization_keeps_its_audio_until_the_worker_lets_go(clien
     assert not os.path.exists(seen["path"])
 
 
+def test_every_compat_upload_route_is_size_limited():
+    """A new upload route must be added to the streaming size limit, or a huge
+    upload is parsed in full before anything refuses it."""
+    import re
+
+    from fastapi import params
+    from fastapi.routing import APIRoute
+    from main import app
+
+    ul = importlib.import_module("core.upload_limit")
+    uploads = [
+        re.sub(r"\{[^}]+\}", "someone", r.path) for r in app.routes
+        if isinstance(r, APIRoute) and r.path.startswith(("/elevenlabs/", "/v1/audio/"))
+        and any(isinstance(f.field_info, params.File) for f in r.dependant.body_params)
+    ]
+    assert "/elevenlabs/v1/audio-separation" in uploads
+    assert [p for p in uploads if not ul.UPLOAD_PATHS.match(p)] == []
+
+
 @pytest.mark.parametrize("route", [
     "/v1/audio/transcriptions", "/elevenlabs/v1/speech-to-text", "/elevenlabs/v1/audio-isolation",
-    "/elevenlabs/v1/voice-changer/someone", "/elevenlabs/v1/speech-to-speech/someone/stream",
+    "/elevenlabs/v1/audio-separation", "/elevenlabs/v1/voice-changer/someone", "/elevenlabs/v1/speech-to-speech/someone/stream",
+    "/elevenlabs/v1/dubbing", "/elevenlabs/v1/voices/add",
 ])
 def test_oversized_uploads_are_refused_before_the_form_is_parsed(client, monkeypatch, route):
     ul = importlib.import_module("core.upload_limit")
     monkeypatch.setattr(ul, "MAX_UPLOAD_BYTES", 1000)
     monkeypatch.setattr(ul, "FORM_OVERHEAD_BYTES", 100)
-    field = "file" if "transcriptions" in route or "speech-to-text" in route else "audio"
+    field = ("files" if route.endswith("voices/add") else
+             "file" if any(s in route for s in ("transcriptions", "speech-to-text", "dubbing")) else "audio")
     res = client.post(route, data={"model": "whisper-1"},
                       files={field: ("big.wav", b"x" * 5000, "audio/wav")})
     assert res.status_code == 413, res.text

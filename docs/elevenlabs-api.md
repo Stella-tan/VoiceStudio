@@ -48,6 +48,7 @@ curl http://127.0.0.1:3900/elevenlabs/v1/text-to-speech/default?output_format=pc
 | `POST /v1/sound-generation` | Sound effects from a description; needs Tools → Sound effects installed. `prompt_influence` and `loop` are accepted without effect. |
 | `POST /v1/speech-to-text` | Uses the active speech-recognition engine; returns `words` with `spacing` items. `diarize=true` adds `speaker_id` to each word; if speaker identification can't run, the transcript comes back without labels and `X-OmniVoice-Diarization-Error` says why. |
 | `POST /v1/audio-isolation` | The voice from a recording, with music and background removed (Demucs, as in Dubbing). The request never downloads a model: until vocals have been separated once in the app (Dubbing or Clean audio), it returns `409 audio_isolation_model_missing`. Either Demucs model cache counts: the Hugging Face cache Demucs 4.1 uses, or the torch hub checkpoint older versions use. |
+| `POST /v1/audio-separation` | VoiceStudio extension, not part of the ElevenLabs API: one Demucs run returns a zip holding `vocals.<ext>` and `background.<ext>` (everything but the voice) in the requested `output_format`. Same upload field (`audio`), model rule and `409` errors as `/v1/audio-isolation`. Separations from this API run one at a time. |
 | `POST /v1/dubbing`, `GET /v1/dubbing/{dubbing_id}`, `GET /v1/dubbing/{dubbing_id}/audio/{language_code}`, `DELETE /v1/dubbing/{dubbing_id}` | Dubs an uploaded video into `target_lang` on the app's batch queue, where it also appears on the Batch page. Poll until `status` is `dubbed`, then download the video. Upload the video as `file`; `source_url` links are not fetched. `drop_background_audio=true` replaces the soundtrack instead of keeping the music. Deleting needs administrator access. |
 | `GET /v1/history`, `GET /v1/history/{id}`, `GET /v1/history/{id}/audio`, `DELETE /v1/history/{id}` | The takes saved in the app's generation history (newest first, paged with `page_size` and `start_after_history_item_id`, filtered by `voice_id`), their WAV audio, and deletion (administrator access). |
 | `GET /v1/voices`, `GET /v2/voices`, `GET /v1/voices/{voice_id}` | Your voice profiles (`cloned`) plus `default`, the active engine's own voice. |
@@ -78,8 +79,9 @@ curl http://127.0.0.1:3900/elevenlabs/v1/text-to-speech/default?output_format=pc
 - **Also applied:** `language_code`, `seed`, and your
   [pronunciation dictionary](expressive-speech.md).
 - **Limits:** up to 4,096 characters per text-to-speech request (use the
-  Long-form page for longer scripts), 2 GB per recording for speech to text and voice isolation, and 64 MB for
-  the voice changer. An upload over 2 GB is refused with `413 file_too_large` as it arrives,
+  Long-form page for longer scripts), 2 GB per recording for speech to text, voice isolation and separation,
+  dubbing and added voices, and 64 MB for the voice changer. An upload (all of a request's files
+  together) over 2 GB is refused with `413 file_too_large` as it arrives,
   before it is saved.
 - **Errors** use ElevenLabs' shape, `{"detail": {"status": "...", "message": "..."}}`.
 

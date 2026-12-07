@@ -10,7 +10,8 @@ exactly as they do on ``/v1/audio/speech``.
 Supported: text to speech (``/v1/text-to-speech/{voice_id}``, ``/stream``,
 ``/with-timestamps`` and the ``/stream-input`` WebSocket, every ``output_format`` family), speech to text (``/v1/speech-to-text``), the
 voice changer (``/v1/speech-to-speech/{voice_id}``), sound effects
-(``/v1/sound-generation``), voice isolation (``/v1/audio-isolation``),
+(``/v1/sound-generation``), voice isolation (``/v1/audio-isolation``; the
+VoiceStudio-only ``/v1/audio-separation`` returns vocals and background),
 multi-voice dialogue (``/v1/text-to-dialogue``), dubbing (``/v1/dubbing``),
 history (``/v1/history``), the voice list (``/v1/voices``, ``/v2/voices``, ``/v1/voices/{voice_id}``), default
 voice settings and the model list. ElevenLabs model ids (``eleven_*``) use the
@@ -21,6 +22,7 @@ key as ``xi-api-key`` (what ElevenLabs SDKs send) or as a Bearer token.
 """
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import logging
@@ -1017,6 +1019,11 @@ def isolation_weights_cached() -> bool:
     return _hf_htdemucs_cached()
 
 
+#: One Demucs run at a time from this API: a separation fills the CPU or GPU,
+#: so parallel requests would only slow each other down and compete for memory.
+_SEPARATION_LOCK = asyncio.Lock()
+
+
 @_http.post("/v1/audio-isolation", response_class=Response, responses=AUDIO_RESPONSES)
 async def audio_isolation(
     audio: UploadFile = File(...),
@@ -1025,7 +1032,41 @@ async def audio_isolation(
 ):
     """The voice from a recording with music and background noise removed
     (Demucs, as Dubbing uses)."""
-    import asyncio
+    ((data, sr),) = await _separated_stems(audio, output_format, (0,))
+    return await _tensor_response(data, sr, output_format)
+
+
+#: Zip entry extension of each output_format family.
+_STEM_EXT = {"mp3": "mp3", "opus": "ogg", "wav": "wav", "pcm": "pcm", "ulaw": "ulaw", "alaw": "alaw"}
+
+
+@_http.post("/v1/audio-separation", response_class=Response, responses={200: {
+    "description": "A zip holding vocals and background in the requested output_format.",
+    "content": {"application/zip": {"schema": {"type": "string", "format": "binary"}}},
+}})
+async def audio_separation(
+    audio: UploadFile = File(...),
+    output_format: str = Query(default="mp3_44100_128"),
+):
+    """VoiceStudio extension with no ElevenLabs equivalent: the voice and the
+    background of a recording from one Demucs run, as ``vocals.<ext>`` and
+    ``background.<ext>`` in a zip."""
+    import zipfile
+
+    stems = await _separated_stems(audio, output_format, (0, 1))
+    ext = _STEM_EXT[output_spec(output_format)[0]]
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
+        for name, (data, sr) in zip(("vocals", "background"), stems):
+            zf.writestr(f"{name}.{ext}", (await _tensor_response(data, sr, output_format)).body)
+    return Response(buf.getvalue(), media_type="application/zip",
+                    headers={"Content-Disposition": 'attachment; filename="stems.zip"'})
+
+
+async def _separated_stems(audio: UploadFile, output_format: str, wanted: tuple[int, ...]):
+    """Demucs stems of an upload as ``(frames, channels)`` float audio and rate,
+    in ``wanted`` order (0 = vocals, 1 = everything else). Never starts a model
+    download."""
     import shutil
     import tempfile
 
@@ -1051,18 +1092,18 @@ async def audio_isolation(
     workdir = None
     try:
         workdir = tempfile.mkdtemp(prefix="el-isolate-")
-        stems = await separate_vocals(source, workdir, offline=True)
+        async with _SEPARATION_LOCK:
+            stems = await separate_vocals(source, workdir, offline=True)
         if stems is None:
             raise _error(
                 500, "audio_isolation_failed",
                 "Voice isolation failed on this file. Check that it is playable audio and try again.",
             )
-        data, sr = await asyncio.to_thread(sf.read, stems[0], dtype="float32", always_2d=True)
+        return [await asyncio.to_thread(sf.read, stems[i], dtype="float32", always_2d=True) for i in wanted]
     finally:
         _unlink(source)
         if workdir:
             shutil.rmtree(workdir, ignore_errors=True)
-    return await _tensor_response(data, sr, output_format)
 
 
 # ── Text to dialogue ────────────────────────────────────────────────────────
